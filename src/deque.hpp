@@ -3,7 +3,6 @@
 #include <cstdint>
 #include <vector>
 
-// Chase-Lev deque, memory orderings from Le et al., PPoPP 2013.
 template <typename T>
 class Deque {
  public:
@@ -44,7 +43,6 @@ class Deque {
 
     T x = a->get(b);
     if (t == b) {
-      // Last element: a thief may be trying to take it too.
       if (!top.compare_exchange_strong(t, t + 1, std::memory_order_seq_cst,
                                        std::memory_order_relaxed)) {
         x = nullptr;
@@ -77,7 +75,7 @@ class Deque {
 
  private:
   struct Array {
-    int64_t capacity;  // always a power of two
+    int64_t capacity;
     std::atomic<T>* items;
 
     Array(int64_t c) {
@@ -101,7 +99,6 @@ class Deque {
       a->put(i, old->get(i));
     }
     array.store(a, std::memory_order_release);
-    // Thieves might still be reading the old array, so free it only at the end.
     old_arrays.push_back(old);
     return a;
   }

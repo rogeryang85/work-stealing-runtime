@@ -5,3 +5,9 @@
 .DS_Store
 build/
 results/*.log
+build_new/
+build_oh/
+logs/
+logs_build_*.txt
+*.fdb_latexmk
+*.fls

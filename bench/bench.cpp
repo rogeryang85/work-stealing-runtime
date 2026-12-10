@@ -1,4 +1,5 @@
 #include <omp.h>
+#include <sys/resource.h>
 
 #include <algorithm>
 #include <chrono>
@@ -141,7 +142,6 @@ long nqueens_omp(int n, int row, uint32_t cols, uint32_t diag1, uint32_t diag2, 
   return total;
 }
 
-// Binomial UTS (T3 shape, Olivier et al. 2006), with splitmix64 instead of SHA-1.
 const int UTS_B0 = 2000;
 const int UTS_M = 8;
 const double UTS_Q = 0.124875;
@@ -155,8 +155,11 @@ uint64_t mix(uint64_t x) {
 }
 
 uint64_t uts_hash(uint64_t id) {
-  for (int i = 0; i < uts_rounds; i++) id = mix(id);
-  return id;
+  uint64_t h = mix(id);
+  uint64_t x = h;
+  for (int i = 1; i < uts_rounds; i++) x = mix(x);
+  if (x == 0) h ^= 1;
+  return h;
 }
 
 int uts_num_children(uint64_t h, bool is_root) {
@@ -221,7 +224,27 @@ int reps = 5;
 long n = -1;
 long cutoff = -1;
 bool check = false;
+const char* trace_file = nullptr;
+Config config;
 std::vector<int> data;
+
+double cpu_seconds() {
+  struct rusage ru;
+  getrusage(RUSAGE_SELF, &ru);
+  return ru.ru_utime.tv_sec + ru.ru_stime.tv_sec + 1e-6 * (ru.ru_utime.tv_usec + ru.ru_stime.tv_usec);
+}
+
+int find_name(const char* name, const char* const* names, int count) {
+  for (int i = 0; i < count; i++) {
+    if (strcmp(name, names[i]) == 0) return i;
+  }
+  fprintf(stderr, "bad option value: %s\n", name);
+  exit(2);
+}
+
+const char* ALLOC_NAMES[] = {"new", "pool"};
+const char* VICTIM_NAMES[] = {"random", "rr", "last"};
+const char* IDLE_NAMES[] = {"spin", "yield", "sleep"};
 
 long run_serial() {
   if (strcmp(bench, "fib") == 0) return fib_serial(n);
@@ -262,8 +285,10 @@ long run_omp() {
 }
 
 void usage() {
-  fprintf(stderr, "usage: bench --bench fib|qsort|nqueens|uts --impl serial|ws|cq|omp\n");
+  fprintf(stderr, "usage: bench --bench fib|qsort|nqueens|uts --impl serial|ws|cq|inline|omp\n");
   fprintf(stderr, "             [--threads T] [--reps R] [--n N] [--cutoff C] [--rounds K] [--check]\n");
+  fprintf(stderr, "             [--alloc new|pool] [--victim random|rr|last] [--idle spin|yield|sleep]\n");
+  fprintf(stderr, "             [--trace FILE]\n");
   exit(2);
 }
 
@@ -281,6 +306,10 @@ int main(int argc, char** argv) {
     else if (strcmp(argv[i], "--n") == 0) n = atol(argv[i + 1]);
     else if (strcmp(argv[i], "--cutoff") == 0) cutoff = atol(argv[i + 1]);
     else if (strcmp(argv[i], "--rounds") == 0) uts_rounds = atoi(argv[i + 1]);
+    else if (strcmp(argv[i], "--alloc") == 0) config.alloc = (AllocPolicy)find_name(argv[i + 1], ALLOC_NAMES, 2);
+    else if (strcmp(argv[i], "--victim") == 0) config.victim = (VictimPolicy)find_name(argv[i + 1], VICTIM_NAMES, 3);
+    else if (strcmp(argv[i], "--idle") == 0) config.idle = (IdlePolicy)find_name(argv[i + 1], IDLE_NAMES, 3);
+    else if (strcmp(argv[i], "--trace") == 0) trace_file = argv[i + 1];
     else usage();
     i++;
   }
@@ -290,14 +319,14 @@ int main(int argc, char** argv) {
     if (n < 0) n = 35;
     if (cutoff < 0) cutoff = 1;
   } else if (strcmp(bench, "qsort") == 0) {
-    if (n < 0) n = 20000000;
+    if (n < 0) n = 100000000;
     if (cutoff < 0) cutoff = 10000;
   } else if (strcmp(bench, "nqueens") == 0) {
-    if (n < 0) n = 14;
+    if (n < 0) n = 15;
     if (cutoff < 0) cutoff = 5;
   } else if (strcmp(bench, "uts") == 0) {
-    if (n < 0) n = 2;  // root seed; seed 2 gives 2.9M nodes
-    cutoff = 0;
+    if (n < 0) n = 19;
+    cutoff = uts_rounds;
   } else {
     usage();
   }
@@ -312,22 +341,30 @@ int main(int argc, char** argv) {
     }
   }
 
+  config.trace = trace_file != nullptr;
   Runtime* rt = nullptr;
   if (strcmp(impl, "ws") == 0) {
-    rt = new Runtime(threads, WORK_STEALING);
+    config.type = WORK_STEALING;
+    rt = new Runtime(threads, config);
+  } else if (strcmp(impl, "inline") == 0) {
+    config.type = INLINE;
+    rt = new Runtime(threads, config);
   } else if (strcmp(impl, "cq") == 0) {
-    rt = new Runtime(threads, CENTRAL_QUEUE);
+    config.type = CENTRAL_QUEUE;
+    rt = new Runtime(threads, config);
   } else if (strcmp(impl, "serial") != 0 && strcmp(impl, "omp") != 0) {
     usage();
   }
 
   std::vector<double> times;
+  std::vector<double> cpu_times;
   long result = 0;
-  Stats stats = {0, 0, 0};
+  Stats stats = {0, 0, 0, 0};
   for (int r = 0; r <= reps; r++) {
     data = original;
     if (rt != nullptr) rt->reset_stats();
 
+    double cpu_start = cpu_seconds();
     auto start = std::chrono::steady_clock::now();
     if (strcmp(impl, "serial") == 0) {
       result = run_serial();
@@ -338,7 +375,10 @@ int main(int argc, char** argv) {
     }
     auto end = std::chrono::steady_clock::now();
 
-    if (r > 0) times.push_back(std::chrono::duration<double>(end - start).count());
+    if (r > 0) {
+      times.push_back(std::chrono::duration<double>(end - start).count());
+      cpu_times.push_back(cpu_seconds() - cpu_start);
+    }
     if (rt != nullptr) stats = rt->total_stats();
     if (strcmp(bench, "qsort") == 0) {
       result = std::is_sorted(data.begin(), data.end()) ? 1 : -1;
@@ -354,10 +394,24 @@ int main(int argc, char** argv) {
     }
   }
 
-  std::sort(times.begin(), times.end());
-  printf("%s,%s,%d,%ld,%ld,%.6f,%.6f,%ld,%llu,%llu,%llu\n", bench, impl, threads, n, cutoff,
-         times[times.size() / 2], times[0], result, (unsigned long long)stats.tasks,
-         (unsigned long long)stats.steals, (unsigned long long)stats.steal_attempts);
+  if (trace_file != nullptr && rt != nullptr) {
+    FILE* f = fopen(trace_file, "w");
+    fprintf(f, "worker,start_ns,end_ns\n");
+    for (int i = 0; i < rt->size(); i++) {
+      for (Interval iv : rt->idle_log(i)) fprintf(f, "%d,%lld,%lld\n", i, (long long)iv.start, (long long)iv.end);
+    }
+    fprintf(f, "# total_ns %.0f\n", times.back() * 1e9);
+    fclose(f);
+  }
+
+  std::vector<double> sorted = times;
+  std::sort(sorted.begin(), sorted.end());
+  std::sort(cpu_times.begin(), cpu_times.end());
+  printf("%s,%s,%d,%ld,%ld,%s,%s,%s,%.6f,%.6f,%.6f,%ld,%llu,%llu,%llu,%.6f\n", bench, impl, threads, n,
+         cutoff, ALLOC_NAMES[config.alloc], VICTIM_NAMES[config.victim], IDLE_NAMES[config.idle],
+         sorted[sorted.size() / 2], sorted[0], cpu_times[cpu_times.size() / 2], result,
+         (unsigned long long)stats.tasks, (unsigned long long)stats.steals,
+         (unsigned long long)stats.steal_attempts, stats.idle_ns * 1e-9);
   delete rt;
   return 0;
 }

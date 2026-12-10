@@ -10,15 +10,18 @@ A small Cilk-like task runtime in C++ (a plain library, no compiler support) wit
 
 - [Proposal](proposal/proposal.pdf) (Nov 9)
 - [Milestone report](milestone/milestone.pdf) (Nov 23)
-- Final report (Dec 10): coming soon
+- [Final report](report/report.pdf) (Dec 10)
+- [Poster](poster/poster.pdf) (Dec 11)
 
-## Progress (Nov 23)
+## Final results (Dec 10)
 
-The runtime works: Chase-Lev deques, spawn/sync, random stealing, plus a central-queue scheduler as the first design comparison. All four benchmarks (fib, quicksort, n-queens, UTS) are done in serial, my runtime and OpenMP (as a reference). Preliminary numbers are from my laptop (M3 Pro); GHC runs are next.
+All timing on GHC (i7-9700, 8 cores). Work stealing gets 7.3x on n-queens, 6.3x on UTS and 4.4-5x on quicksort at 8 threads, and keeps scaling with tasks well under a microsecond; a central queue and libgomp need tasks about 50x bigger. Per-task cost is mostly creating the task, not the deque. Victim choice barely matters on 8 cores; idle policy matters for CPU time and when threads outnumber cores.
 
-![Speedup on the M3 Pro](milestone/mac_speedup.png)
+![Speedup on GHC](report/figs/scaling.png)
 
-![fib runtime vs. task granularity](milestone/mac_granularity.png)
+![Speedup vs. input size](report/figs/sizes.png)
+
+![Per-thread timelines](report/figs/timeline.png)
 
 ## Schedule
 
@@ -27,10 +30,10 @@ The runtime works: Chase-Lev deques, spawn/sync, random stealing, plus a central
 | Nov 9–15 | Thread pool, deque, stress tests on ARM, spawn/sync, fib working | done |
 | Nov 16–22 | Quicksort, n-queens, UTS; serial and OpenMP versions; central queue; first speedup graphs | done |
 | Nov 23 | **Milestone** | done |
-| Nov 23–25 | Sweep on GHC; deque stress test on x86; bigger inputs for short benchmarks | |
-| Nov 26–29 | Per-thread task pools; overhead breakdown for fib | |
-| Nov 30–Dec 2 | Round-robin and last-victim steal policies | |
-| Dec 3–6 | Idle policies (spin / yield / sleep), idle-time stats, UTS timeline plot | |
-| Dec 7–8 | Final GHC runs; lazy binary splitting if ahead | |
-| Dec 9–10 | Final report | |
+| Nov 23–25 | Sweep on GHC; deque stress test on x86; bigger inputs for short benchmarks | done |
+| Nov 26–29 | Per-thread task pools; overhead breakdown for fib | done |
+| Nov 30–Dec 2 | Round-robin and last-victim steal policies | done |
+| Dec 3–6 | Idle policies (spin / yield / sleep), idle-time stats, UTS timeline plot | done |
+| Dec 7–8 | Final GHC runs; lazy binary splitting if ahead | runs done; LBS not done |
+| Dec 9–10 | Final report | done |
 | Dec 11 | **Poster session** | |

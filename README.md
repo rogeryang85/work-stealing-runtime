@@ -8,12 +8,18 @@
 - `src/runtime.hpp`, `src/runtime.cpp`: the runtime (`Runtime`, `TaskGroup`), with a work-stealing and a central-queue scheduler behind the same API
 - `bench/bench.cpp`: fib, quicksort, n-queens, UTS in serial / ours / OpenMP
 - `tests/test_deque.cpp`: deque stress test (one owner, many thieves)
-- `scripts/sweep.sh`, `scripts/plot.py`: benchmark sweeps and plots
+- `scripts/run.sh EXP`: one experiment (scaling, sizes, granularity, alloc, victim, idle, trace) -> `results/ghc_EXP.csv`
+- `scripts/ghc_go.sh EXP...`: build on a GHC machine and run experiments in the background
+- `scripts/plot.py`: all report figures -> `report/figs/`
+- `scripts/sweep.sh`: old milestone sweep (Mac)
+- `report/report.pdf`: final report
 
 ## Usage
 
 ```cpp
-Runtime rt(8, WORK_STEALING);
+Config c;            // type, alloc, victim, idle, trace
+c.alloc = ALLOC_POOL;
+Runtime rt(8, c);
 rt.run([&] {
   TaskGroup g;
   g.spawn([&] { a = fib(n - 1); });
@@ -30,5 +36,6 @@ Needs GCC (for `-fopenmp`); on macOS use Homebrew `g++-14`.
 make                                   # CXX=g++ on Linux
 ./build/test_deque                     # should print PASS
 ./build/bench --bench uts --impl ws --threads 8 --check
-scripts/sweep.sh mac && scripts/plot.py mac --pcores 6
+./build/bench --bench fib --impl ws --threads 8 --alloc pool --victim last --idle sleep
+scripts/run.sh scaling ghc && scripts/plot.py ghc
 ```

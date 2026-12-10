@@ -1,0 +1,386 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{hyperref}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{enumitem}
+\usepackage{listings}
+\usepackage{float}
+\lstset{basicstyle=\ttfamily\small, columns=fullflexible}
+\setlist{nosep}
+
+\title{A Small Work-Stealing Task Runtime: Final Report}
+\author{Roger Yang (hryang)}
+\date{15-418, December 10, 2026}
+
+\begin{document}
+\maketitle
+
+\noindent\textbf{URL:} \url{https://rogeryang85.github.io/work-stealing-runtime/}\\
+\noindent\textbf{Code:} \url{https://github.com/rogeryang85/work-stealing-runtime}
+
+\section*{Summary}
+I wrote a small Cilk-style task runtime in C++ (a plain library, no compiler
+support) with spawn/sync and a Chase--Lev work-stealing deque per thread. I then
+measured how it scales on the 8-core GHC machines and how much each design choice
+matters: scheduler (work stealing vs.\ one central queue), task granularity, task
+allocation, victim choice, and what idle threads do.
+On 8 cores, work stealing gets 7.3$\times$ on n-queens, 6.3$\times$ on an
+unbalanced tree search and 4.4--5$\times$ on quicksort, and keeps scaling with
+tasks well under a microsecond, while a central queue and libgomp need tasks
+about 50$\times$ bigger. Most of what's left of the per-task cost is creating the
+task, not the deque. Victim choice barely matters at this scale, and idle policy
+matters for CPU time and for oversubscription.
+
+\section*{Background}
+Lots of parallel code is recursive fork-join: split the problem, spawn one half,
+do the other half yourself, then wait.
+
+\begin{lstlisting}
+long fib(int n) {
+  if (n < 2) return n;
+  long a, b;
+  TaskGroup g;
+  g.spawn([&] { a = fib(n - 1); });
+  b = fib(n - 2);
+  g.wait();
+  return a + b;
+}
+\end{lstlisting}
+
+\noindent This makes millions of tiny tasks, and the runtime has to spread them
+over a few threads. The two things that matter are (1) keeping the per-task cost
+small, since a fib task does almost nothing, and (2) keeping every core busy when
+the tree is unbalanced. A single shared queue is simple but every spawn and every
+pop goes through one lock. Work stealing gives each thread its own deque: the owner
+pushes and pops at the bottom (LIFO, good locality, no contention), and an idle
+thread steals from the top of a random victim's deque. The oldest task is usually
+the biggest, so one steal hands over a lot of work and steals stay rare.
+
+\paragraph{Benchmarks.} Each one has a serial version, a version on my runtime,
+and an OpenMP-tasks version (GCC's libgomp) for reference. Every parallel run is
+checked against the serial answer.
+\begin{itemize}
+  \item \textbf{fib}: a task per call by default, so it's pure overhead. A cutoff
+        makes small calls serial.
+  \item \textbf{quicksort}: 3-way partition, spawn the left side, recurse on the
+        right, \texttt{std::sort} below 10k elements. The first partition is
+        serial, so it can't scale perfectly.
+  \item \textbf{n-queens}: bitmask search, one task per legal queen placement in
+        the first 5 rows. Fairly balanced.
+  \item \textbf{UTS} (unbalanced tree search, binomial T3 shape [4]): each node has
+        8 children with probability 0.125 and none otherwise, so the tree is
+        extremely irregular and you can't know ahead of time where the work is. A
+        node does a configurable number of hash rounds (64 by default) as work.
+\end{itemize}
+
+\section*{Approach}
+Everything is C++17 with \texttt{pthread}s and \texttt{std::atomic}, about 580
+lines for the runtime including the deque. I developed on an M3 Pro (ARM, weak memory model) and did
+all final timing on GHC machines (Intel i7-9700, 8 cores, no hyperthreading,
+16\,GB RAM, GCC 13 with \texttt{-O3 -march=native}).
+
+\paragraph{API and threads.} \texttt{Runtime rt(T, config); rt.run(f)} starts
+\texttt{T} workers that park on a condition variable between runs.
+\texttt{TaskGroup} has \texttt{spawn} and \texttt{wait}. A task is a
+\texttt{std::function} plus a pointer to its group's atomic pending counter. Since
+there's no compiler support I can't steal continuations like Cilk does, so thieves
+steal the spawned child (like TBB and OpenMP), and a thread blocked in
+\texttt{wait()} keeps running other tasks until its counter hits zero
+(help-while-waiting). Programs have to be strict fork-join for this to be safe.
+
+\paragraph{Deque.} Chase--Lev [2] with the C11 memory orderings from L\^e et
+al.\ [3]: release fence on push, a seq\_cst fence between the owner's
+\texttt{bottom} store and \texttt{top} load in pop, and a CAS on \texttt{top} when
+the owner and a thief race for the last element. \texttt{top}, \texttt{bottom}
+and the array pointer sit on separate cache lines. The array doubles when full and
+old arrays are freed only at the end, since a thief may still be reading one. A
+stress test (one owner pushing/popping, 7 thieves, 5M items $\times$ 5 rounds,
+checks that every item is taken exactly once) passes on both ARM and x86.
+
+\paragraph{Design choices I compare.} Each one is a runtime config flag, so the
+same binary runs every variant:
+\begin{itemize}
+  \item \textbf{Scheduler}: per-thread deques vs.\ one mutex-protected LIFO
+        vector shared by everyone (with an atomic size so idle threads can check
+        it without the lock).
+  \item \textbf{Task allocation}: \texttt{new}/\texttt{delete} per task vs.\ a
+        per-thread free list. A finished task goes back to the list of whichever
+        thread ran it, so the pool needs no locking.
+  \item \textbf{Victim choice}: random (xorshift), round-robin, or ``last
+        victim'' (go back to whoever you last stole from until it fails, then go
+        random).
+  \item \textbf{Idle threads}: spin with \texttt{pause}; spin 64 times then
+        \texttt{sched\_yield} (the default); or spin then sleep with exponential
+        backoff (1\,$\mu$s doubling to 256\,$\mu$s, capped lower inside
+        \texttt{wait()}).
+\end{itemize}
+
+\paragraph{Instrumentation.} Each worker counts tasks run, steal attempts and
+successful steals, and the time spent looking for work. To keep the fast path
+cheap I only read the clock when a worker switches between ``found work'' and
+``didn't'', so a thread that keeps popping its own tasks never touches the clock.
+With tracing on, the same transitions are logged as intervals, which gives the
+per-thread timelines below. The benchmark driver also records process CPU time
+(\texttt{getrusage}), which is how I measure what idle threads cost.
+
+\paragraph{Method.} Each data point is the median of 5 timed runs after one
+warm-up run (3 for the slow central-queue and OpenMP fib runs). Following the
+milestone feedback I made the default inputs bigger (quicksort 100M ints, n-queens
+$n=15$, UTS 8.7M nodes) and added a sweep over input size. I ran different
+experiments on different GHC machines at the same time (one experiment per
+machine, nothing else of mine on it), after checking the load average was near 0.
+
+\section*{Changes since the proposal and milestone}
+\begin{itemize}
+  \item \textbf{Proposal feedback} (don't try to beat Cilk; focus on scaling and
+        design choices; a simplified interface is fine): OpenMP is only a
+        reference line. Every experiment is either a scaling study (threads, input
+        size, task size) or flips one design knob. I took the simplified
+        interface (library, strict fork-join, child stealing), and the last part
+        of Results shows one real cost of that choice.
+  \item \textbf{Milestone feedback} (look at larger sizes; do the remaining
+        design choices): default inputs are 3--5$\times$ bigger, there's a new
+        input-size sweep up to 200M ints / $n=16$ / 29M nodes, and task
+        allocation, victim choice, idle policy and granularity each have their
+        own experiment. I also added the per-task overhead breakdown the proposal
+        promised.
+  \item \textbf{Dropped}: the libomp baseline (Clang on GHC can't build OpenMP
+        code, so libgomp is the only OpenMP reference), plus the stretch goals
+        I didn't get to (lazy binary splitting, PSC runs).
+\end{itemize}
+
+\section*{Results}
+
+\subsection*{Scaling with threads}
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{figs/scaling.png}
+\caption{Speedup on 1--8 threads at the default (large) inputs. fib is relative to
+my runtime (with pool) on 1 thread, since with a task per call it can never beat
+serial; the rest are relative to the serial program. Work-stealing fib points
+are medians of 11 runs.}
+\end{figure}
+
+\noindent Work stealing gets 7.3$\times$ on n-queens, 6.3$\times$ on UTS (with the
+task pool) and 4.4$\times$ on quicksort at 8 threads, so it hits the proposal's
+target of about 6$\times$ on n-queens and UTS. fib, which is pure overhead, gets
+5.2--7.2$\times$ relative to itself on 1 thread. The central queue and libgomp
+collapse on the two fine-grained benchmarks: on fib they get slower as soon as a
+second thread shows up, and on UTS the central queue never beats 1 thread and
+libgomp stays around 1.3$\times$. On the coarse ones (quicksort with 10k-element
+leaves, n-queens with tasks only in the first 5 rows) all three scale about the
+same, so the scheduler only matters when tasks are small, as expected.
+To be clear about what this does and doesn't show: libgomp's tasking is known to
+be weak for tiny tasks (its task queue is shared by the whole thread team), so
+beating it on fib and UTS is expected. I didn't compare against
+state-of-the-art runtimes (OpenCilk, TBB, LLVM's libomp). They also use
+per-thread work-stealing deques but with much lower per-task cost (OpenCilk's
+compiler support makes a spawn a few nanoseconds vs.\ my 38\,ns), so I'd
+expect them to be clearly faster on the fine-grained benchmarks.
+
+Two details. First, quicksort's speedup depends a bit on the machine: 4.4$\times$
+on ghc40 here, 5.1$\times$ on ghc41 in the size sweep below, with the same
+binary. It's memory-bound, so I'd trust these to about $\pm$10\%. Second, the
+task pool makes fib 1.3$\times$ faster on 1--2 threads, but from 3 threads on the
+two versions take the same time (about 0.11\,s at 8 threads). The plotted fib
+points are the median of 11 runs instead of 5, because with 5 the curve was
+noisy. I checked that this is repeatable, but I didn't pin down why: at 8 threads
+both versions cost about 57--60\,ns per task per thread, vs.\ 39\,ns (pool) and
+52\,ns (new) on one thread, so something shared adds cost once several threads
+spawn at full speed, and it hides the pool's gain.
+
+\subsection*{Larger inputs}
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{figs/sizes.png}
+\caption{Speedup at 8 threads as the input grows.}
+\end{figure}
+
+\noindent Bigger inputs mostly help the central queue and OpenMP, not work
+stealing. Work stealing is already flat: about 6.2$\times$ on UTS from 1.7M to 29M
+nodes, about 5$\times$ on quicksort from 10M to 200M ints, and 4.7$\times$ to
+7.4$\times$ on n-queens as the board grows. n-queens is where size matters most,
+because the cutoff is a fixed depth (5 rows): as $n$ grows, each task gets
+heavier but the number of tasks barely changes. At $n=12$ a task is a few
+microseconds and the central queue and libgomp are \emph{slower} than serial; at
+$n \ge 15$ tasks are long enough that all three land within a few percent. UTS
+never gets there, because its tasks are one node each no matter how big the tree
+is, so the central queue stays below 1$\times$ and libgomp around 1$\times$ at
+every size. Quicksort is the opposite: everything gets 4--5$\times$ because tasks
+are big (10k-element leaves), and what limits it is the serial top-level
+partition, not the scheduler.
+
+\subsection*{Where the per-task time goes}
+fib(35) with a task per call, on 1 thread (14.9M tasks). Each row adds one piece,
+so the differences are the cost of that piece.
+
+\begin{center}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+configuration & time (s) & ns/task over serial \\
+\midrule
+serial fib                                         & 0.016 & --- \\
+spawn runs the task inline (closure + counter), pool & 0.472 & 30.6 \\
+\quad + push/pop through my deque                   & 0.582 & 38.0 \\
+\quad + \texttt{new}/\texttt{delete} instead of pool  & 0.765 & 50.2 \\
+central queue (mutex) instead of deque, pool        & 1.001 & 66.0 \\
+OpenMP task (libgomp)                               & 0.980 & 64.6 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent The deque itself is cheap: about 7\,ns per task, since the owner
+almost never touches a contended cache line (the one seq\_cst fence in
+\texttt{pop} is most of it). The biggest cost is just making a task: building
+the \texttt{std::function}, filling in the \texttt{Task}, and the two atomic
+updates on the group counter, about 31\,ns. \texttt{malloc}/\texttt{free} adds
+another 12\,ns, which the pool removes. An uncontended mutex lock/unlock pair is
+already 35\,ns more than the deque, before any contention. So on one core, most
+of the overhead is in the task representation, not in the scheduling, and the
+next thing to optimize would be a fixed-size task record instead of
+\texttt{std::function}.
+
+\subsection*{Task granularity: where the central queue stops working}
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{figs/granularity.png}
+\caption{Left: fib(35) time vs.\ cutoff (calls with $n \le$ cutoff run serially;
+cutoff 1 is a task per call). Right: UTS with more or less hashing per node.}
+\end{figure}
+
+\noindent With a task per call, work stealing on 8 threads takes 0.10\,s while the
+central queue and libgomp take about 5.5\,s, roughly 55$\times$ slower, because
+every spawn and every pop goes through one lock (or, for libgomp, one shared task
+queue per team). Work stealing is already at 6.3$\times$ over serial at cutoff
+12 (75k tasks of about 0.2\,$\mu$s each). The central queue only catches up at
+cutoff 20 (1,600 tasks of about 10\,$\mu$s each), and libgomp stays about
+2$\times$ behind even there. UTS shows the same thing: the
+tree stays the same and only the work per node changes. Work stealing goes from
+1.2$\times$ at 1 hash round to 7.0$\times$ at 256. The central queue is stuck at
+about 3\,s no matter how much work a node does (it's bottlenecked on the lock),
+so it only reaches 2.1$\times$ at 256 rounds, and libgomp tops out at
+1.7$\times$. So the answer to the proposal's question is: on this machine a
+single shared queue needs tasks of about 10\,$\mu$s before it scales, while
+work stealing is fine with tasks well under a microsecond.
+
+\subsection*{Task allocation}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.6\textwidth]{figs/alloc.png}
+\caption{Speedup from using per-thread task pools instead of new/delete.}
+\end{figure}
+
+\noindent The pool matters only when tasks are tiny: fib gets 1.3$\times$ on 1--2
+threads and UTS 1.1$\times$ at every thread count. Quicksort and n-queens have
+coarse tasks, so allocation is noise. On fib the gain drops to about
+1.0--1.05$\times$ from 3--4 threads on. glibc's \texttt{malloc} has per-thread
+caches, so it was never a serial bottleneck, just 12\,ns per task, and once
+several threads are spawning that difference gets hidden by some other shared
+cost (see the scaling section).
+
+\subsection*{Victim choice}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{figs/victim.png}
+\caption{Left: speedup vs.\ random victim choice at 8 threads. Right: fraction of
+steal attempts that got a task.}
+\end{figure}
+
+\noindent Victim choice barely matters here: everything is within about 1\%
+except fib (last-victim 7\% faster, round-robin 9\% slower) and the small fast
+UTS (last-victim 5\% faster). The reason is that steals are rare compared with
+the work. Even UTS with 7.6M tasks only does about 55k steals at 8 threads. When
+it fails, a thief just tries again a few hundred nanoseconds later. Returning to
+the last victim helps a little on fib, because the thread it last stole from
+usually still has big subtrees at the top of its deque, but on small UTS it
+drops the steal success rate from 68\% to 39\%, since a deque that had work a
+moment ago is often empty now. Quicksort's success rate is about 0\% for all
+three: 11M failed attempts happen while 7 threads wait for the serial first
+partition. With only 8 cores, random is a fine default; the difference would
+probably show up more on a big NUMA machine.
+
+\subsection*{What idle threads do}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{figs/idle.png}
+\caption{Top: speedup vs.\ serial. Bottom: total CPU time used (all threads)
+divided by serial time, so 1.0 means no wasted CPU. 12 and 16 threads
+oversubscribe the 8 cores.}
+\end{figure}
+
+\noindent Up to 8 threads (one per core) the three policies are within a few
+percent on wall time. The difference is CPU time: on quicksort, where 7 threads
+wait about 0.35\,s for the first partition, sleeping uses 9.1 CPU-seconds vs.\
+11.8 for spinning at 8 threads (23\% less), and isn't slower. Once there are more
+threads than cores, spinning gets bad: a spinning thread can hold a core while
+the thread that actually has work is descheduled. At 16 threads, spinning drops
+UTS from 6.2$\times$ to 4.5$\times$ and quicksort from 4.5$\times$ to 3.1$\times$, while
+yield and sleep are about the same as at 8 threads. fib shows the same pattern:
+spinning is 1.5$\times$ slower than yield at 16 threads. Spin-then-yield (my
+default) is a good middle ground; spin-then-sleep is better when there's a lot of
+waiting and you care about CPU or power.
+
+\subsection*{Per-thread timelines}
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{figs/timeline.png}
+\caption{Each row is a worker. Blue: running tasks. Gray: looking for work
+(trying to steal, or waiting at a sync with nothing to run), so ``stealing'' and
+``idle'' from the proposal are the same state here. 8 threads.}
+\end{figure}
+
+\noindent On the 8.7M-node UTS the threads are busy 99.9\% of the time: after the
+first few microseconds, the root's 2000 children are spread out and every steal
+grabs a large subtree. With 1 hash round per node, the whole run is only 9\,ms
+and idle time goes up to 2.7\%, mostly at the very start and the very end, when
+the tree is thin. Quicksort is the opposite case: workers 1--7 sit idle for the
+first 0.35\,s while worker 0 does the first 100M-element partition, and there's a
+second gap around 0.75\,s when some of the big second-level partitions finish
+before the others. That's 25\% of thread time idle, and it's why quicksort tops out
+around 5$\times$; no scheduler change can fix it, only a parallel partition.
+
+\subsection*{A cost of the simplified interface}
+Since I don't have compiler support, a thread that blocks in \texttt{wait()}
+runs other tasks on top of its own stack instead of suspending (Cilk avoids this
+by stealing continuations). With work stealing that stays shallow, because a
+waiting thread first pops its own children and only steals the oldest (biggest)
+tasks. With the central queue it isn't bounded: a waiting thread grabs whatever
+task is newest, often from a totally different part of the tree, which
+eventually waits too, and so on. On GHC, central-queue fib overflowed a 64\,MB
+stack at about 830k nested frames. I had to give each thread a much bigger
+stack (up to 1\,GB, reserved but only used if touched), and the central-queue
+fib runs still used about 2\,GB of memory. My guess is that this is part of
+why the central queue is so slow on fib on GHC (5.4\,s at 8 threads vs.\ 2.0\,s
+on my laptop at the milestone): touching that much stack means cache and TLB
+misses on top of waiting for the lock. I didn't measure this directly, though.
+
+\subsection*{Takeaways}
+\begin{itemize}
+  \item Per-thread deques are what make fine-grained tasks work. The central queue
+        needs tasks about 50$\times$ bigger to scale (10\,$\mu$s vs.\ 0.2\,$\mu$s), and with
+        help-while-waiting it can blow the stack.
+  \item Once the scheduler is per-thread, the overhead is in creating the task
+        (closure, counter, allocation), not in the deque.
+  \item Victim choice hardly matters on 8 cores; idle policy only matters for
+        CPU time, or when there are more threads than cores.
+  \item The remaining limit is the program: quicksort's serial partition and,
+        for very small trees, the start and end of UTS when there isn't enough
+        parallelism yet.
+\end{itemize}
+
+
+\section*{References}
+\begin{enumerate}[label={[\arabic*]}]
+  \item Frigo, Leiserson, Randall. The implementation of the Cilk-5 multithreaded language. PLDI 1998.
+  \item Chase, Lev. Dynamic circular work-stealing deque. SPAA 2005.
+  \item L\^e, Pop, Cohen, Zappa Nardelli. Correct and efficient work-stealing for weak memory models. PPoPP 2013.
+  \item Olivier et al. UTS: An unbalanced tree search benchmark. LCPC 2006.
+  \item Tzannes, Caragea, Barua, Vishkin. Lazy binary-splitting: a run-time adaptive work-stealing scheduler. PPoPP 2010.
+\end{enumerate}
+
+\section*{Work distribution}
+I did this project alone (solo approved by the instructors), so all of the work is
+mine: 100\% Roger Yang.
+
+\end{document}
