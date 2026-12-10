@@ -74,7 +74,7 @@ def series(rows):
 
 def four_panels():
     if POSTER:
-        fig, axes = plt.subplots(2, 2, figsize=(10, 6.3))
+        fig, axes = plt.subplots(2, 2, figsize=(10, 8))
         return fig, list(axes.flat), [0, 2], [2, 3], 0.92
     fig, axes = plt.subplots(1, 4, figsize=(11, 3.1))
     return fig, list(axes), [0], [0, 1, 2, 3], 0.9
@@ -168,7 +168,7 @@ def granularity():
     rows = load("granularity")
     if not rows:
         return
-    fig, (a1, a2) = plt.subplots(1, 2, figsize=(10, 5) if POSTER else (9, 3.3))
+    fig, (a1, a2) = plt.subplots(2, 1, figsize=(8, 8)) if POSTER else plt.subplots(1, 2, figsize=(9, 3.3))
     fibr = find(rows, bench="fib")
     cs = sorted({r["cutoff"] for r in fibr})
     a1.plot(cs, [one(fibr, impl="serial", cutoff=c)["median_s"] for c in cs], color=MUTED, ls="--",
@@ -294,7 +294,7 @@ def timeline():
     present = [(f, t) for f, t in names if (ROOT / "results" / "trace" / f"{TAG}_{f}.csv").exists()]
     if not present:
         return
-    fig, axes = plt.subplots(len(present), 1, figsize=(9, 1.6 * len(present) + 0.4))
+    fig, axes = plt.subplots(len(present), 1, figsize=(9, (2.6 if POSTER else 1.6) * len(present) + 0.4))
     if len(present) == 1:
         axes = [axes]
     for ax, (f, title) in zip(axes, present):
@@ -343,17 +343,17 @@ def overhead_bar():
         ("central queue\n+ pool", [("create task", closure, C[0]), ("mutex queue", lock, C[3])]),
         ("OpenMP\n(libgomp)", [("libgomp", ns(("omp", "new")), "#a6a5a0")]),
     ]
-    fig, ax = plt.subplots(figsize=(8.5, 3.6))
+    fig, ax = plt.subplots(figsize=(8.5, 6.5) if POSTER else (8.5, 3.6))
     for i, (name, segs) in enumerate(bars):
         x = 0
         for label, w, color in segs:
             ax.barh(i, w, left=x, color=color, height=0.62, edgecolor="white", linewidth=2)
-            ax.text(x + w / 2, i, f"{label}\n{w:.0f} ns", ha="center", va="center", fontsize=11,
+            ax.text(x + w / 2, i, f"{label}\n{w:.0f} ns", ha="center", va="center", fontsize=14 if POSTER else 11,
                     color="white" if color in (C[0], "#a6a5a0") else INK)
             x += w
-        ax.text(x + 1, i, f"{x:.0f} ns", va="center", fontsize=13, fontweight="bold", color=INK)
+        ax.text(x + 1, i, f"{x:.0f} ns", va="center", fontsize=16 if POSTER else 13, fontweight="bold", color=INK)
     ax.set_yticks(range(len(bars)))
-    ax.set_yticklabels([b[0] for b in bars])
+    ax.set_yticklabels([b[0] for b in bars], fontsize=14 if POSTER else None)
     ax.invert_yaxis()
     ax.set_xlim(0, 80)
     ax.set_xlabel("ns per task over serial (fib, 1 thread)")
@@ -365,7 +365,7 @@ def knobs():
     ar, vr = load("alloc"), load("victim")
     if not ar or not vr:
         return
-    fig, (a1, a2) = plt.subplots(1, 2, figsize=(10, 3.4))
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(10, 4.2) if POSTER else (10, 3.4))
     w = 0.38
     for j, t in enumerate([1, 8]):
         ys = [one(ar, bench=b, impl="ws", alloc="new", threads=t)["median_s"] /
@@ -395,7 +395,7 @@ def idle_poster():
     rows = load("idle")
     if not rows:
         return
-    fig, (a1, a2) = plt.subplots(1, 2, figsize=(10, 3.4))
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(10, 4.2) if POSTER else (10, 3.4))
     pols = ["spin", "yield", "sleep"]
     su = one(rows, bench="uts", impl="serial")["median_s"]
     sq = one(rows, bench="qsort", impl="serial")["median_s"]
@@ -420,7 +420,7 @@ def idle_poster():
     plt.close(fig)
     print("wrote idle_poster.png")
 
-FIGS = [scaling, sizes, granularity, alloc, victim, idle, timeline]
+FIGS = [scaling, sizes, granularity, knobs, idle_poster, timeline]
 if POSTER:
     FIGS = [scaling, sizes, granularity, idle_poster, timeline, overhead_bar, knobs]
 for f in FIGS:

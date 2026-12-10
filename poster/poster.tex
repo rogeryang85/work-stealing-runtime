@@ -1,14 +1,15 @@
-% 8 landscape letter pages, taped onto the posterboard in a 4x2 grid.
 \documentclass{article}
-\usepackage[letterpaper,landscape,margin=0.45in]{geometry}
+\usepackage[letterpaper,landscape,margin=0.4in]{geometry}
 \usepackage[scaled]{helvet}
 \renewcommand{\familydefault}{\sfdefault}
 \usepackage{graphicx}
 \usepackage{xcolor}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta,positioning,calc}
-\usepackage{qrcode}
 \usepackage{listings}
+\usepackage{enumitem}
+\usepackage{booktabs}
+\usepackage{array}
 \pagestyle{empty}
 \setlength{\parindent}{0pt}
 
@@ -20,55 +21,93 @@
 \definecolor{yellow}{HTML}{f2a600}
 \definecolor{band}{HTML}{f3f2ef}
 
-% Page header: step number + a question-style title.
-\newcommand{\head}[2]{%
+\newcommand{\body}{\fontsize{15}{19}\selectfont}
+\setlist[itemize]{leftmargin=0.22in,itemsep=7pt,topsep=4pt,label={\color{blue}\textbullet}}
+
+\newcommand{\head}[3]{%
   \begin{tikzpicture}[remember picture,overlay]
-    \fill[band] (current page.north west) rectangle ([yshift=-1.15in]current page.north east);
-    \node[circle,fill=blue,text=white,font=\bfseries\fontsize{26}{26}\selectfont,minimum size=0.75in]
-      at ([xshift=0.85in,yshift=-0.58in]current page.north west) {#1};
-  \end{tikzpicture}%
-  \vspace*{-0.12in}\hspace*{0.85in}{\fontsize{34}{40}\selectfont\bfseries\color{ink}#2}\par\vspace{0.42in}}
+    \fill[band] (current page.north west) rectangle ([yshift=-1.05in]current page.north east);
+    \fill[blue] ([yshift=-1.05in]current page.north west) rectangle ([yshift=-1.11in]current page.north east);
+    \node[circle,fill=blue,text=white,font=\bfseries\fontsize{24}{24}\selectfont,minimum size=0.66in]
+      at ([xshift=0.75in,yshift=-0.53in]current page.north west) {#1};
+    \node[anchor=west,font=\fontsize{13}{13}\selectfont\bfseries,text=blue]
+      at ([xshift=1.2in,yshift=-0.3in]current page.north west) {\MakeUppercase{#2}};
+    \node[anchor=west,font=\fontsize{28}{30}\selectfont\bfseries,text=ink]
+      at ([xshift=1.2in,yshift=-0.64in]current page.north west) {#3};
+  \end{tikzpicture}\par
+  \vspace*{0.72in}}
 
-% One big takeaway line under the figure.
-\newcommand{\take}[1]{\par\vspace{0.12in}{\centering\fontsize{22}{27}\selectfont\color{ink}#1\par}}
+\newcommand{\findings}[1]{%
+  \begin{tikzpicture}
+    \node[fill=band,rounded corners=8pt,inner sep=0.18in,text width=3.05in,align=left] {%
+      {\fontsize{16}{16}\selectfont\bfseries\color{blue}KEY FINDINGS}\par\vspace{4pt}
+      \body\color{ink}\begin{itemize}#1\end{itemize}};
+  \end{tikzpicture}}
 
-\newcommand{\fig}[2][6.1in]{{\centering\includegraphics[width=\linewidth,height=#1,keepaspectratio]{#2}\par}}
+\newcommand{\note}[1]{\par\vspace{6pt}{\fontsize{12}{15}\selectfont\color{muted}#1\par}}
+
+\newcommand{\panel}[3][4.9in]{%
+  \begin{minipage}[t]{0.63\linewidth}\vspace{0pt}
+    \centering\includegraphics[width=\linewidth,height=#1,keepaspectratio]{#2}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.35\linewidth}\vspace{0pt}#3\end{minipage}}
 
 \begin{document}
 
-% ---------------------------------------------------------------- 1
+% ======================================================= title
 \begin{tikzpicture}[remember picture,overlay]
-  \fill[band] (current page.north west) rectangle (current page.south east);
+  \fill[band] (current page.north west) rectangle ([yshift=-2.55in]current page.north east);
+  \fill[blue] ([yshift=-2.55in]current page.north west) rectangle ([yshift=-2.63in]current page.north east);
+\end{tikzpicture}\par
+\vspace*{0.05in}
+{\fontsize{36}{42}\selectfont\bfseries\color{ink} Scaling and Design Choices in a\\[2pt] Small Work-Stealing Task Runtime\par}
+\vspace{0.12in}
+{\fontsize{18}{22}\selectfont\color{muted} Roger Yang\par}
+\vspace{0.5in}
+\begin{minipage}[t]{0.6\linewidth}\vspace{0pt}
+{\fontsize{16}{16}\selectfont\bfseries\color{blue}ABSTRACT}\par\vspace{5pt}
+{\body Fork-join programs create millions of tiny tasks, and the scheduler decides
+whether they scale. I built a Cilk-style runtime as a plain C++ library, with a
+Chase--Lev deque per thread, and measured how it scales and which design choices
+matter, against a single locked queue and GCC's OpenMP tasks.\par}
+\vspace{0.22in}
+{\fontsize{16}{16}\selectfont\bfseries\color{blue}QUESTIONS}\par
+\body
+\begin{itemize}
+  \item How small can tasks get before each scheduler stops scaling?
+  \item Where does the time for one task go?
+  \item Which design choices matter: allocation, victim choice, idle policy?
+\end{itemize}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.35\linewidth}\vspace{0pt}
+\begin{tikzpicture}
+  \node[fill=band,rounded corners=8pt,inner sep=0.18in,text width=3.0in,align=left] {%
+    {\fontsize{16}{16}\selectfont\bfseries\color{blue}SETUP}\par\vspace{6pt}
+    \fontsize{13.5}{17}\selectfont\color{ink}
+    \textbf{Machine:} GHC, Intel i7-9700, 8 cores, no SMT\\[3pt]
+    \textbf{Build:} C++17, GCC 13.3, \texttt{-O3}\\[3pt]
+    \textbf{Benchmarks:} fib(35) \,·\, quicksort 100M ints \,·\, n-queens 15 \,·\, UTS 8.7M nodes\\[3pt]
+    \textbf{Baselines:} central queue (mine), OpenMP tasks (libgomp)\\[3pt]
+    \textbf{Runs:} median of 5, results checked vs.\ serial};
 \end{tikzpicture}
-\vspace*{0.35in}
-{\centering
-{\fontsize{50}{58}\selectfont\bfseries\color{ink} A Small Work-Stealing\\[4pt] Task Runtime\par}
-\vspace{0.2in}
-{\fontsize{22}{26}\selectfont\color{muted} Roger Yang \,·\, 15-418 Fall 2026\par}
-\vspace{0.45in}
+\end{minipage}
+\vfill
 \newcommand{\tile}[3]{%
   \begin{tikzpicture}
-    \node[fill=white,rounded corners=10pt,minimum width=2.95in,minimum height=2.05in,draw=#3,line width=3pt] (b) {};
-    \node[font=\bfseries\fontsize{58}{58}\selectfont,text=#3] at ([yshift=0.28in]b.center) {#1};
-    \node[font=\fontsize{17}{21}\selectfont,text=ink,align=center,text width=2.7in] at ([yshift=-0.55in]b.center) {#2};
+    \node[fill=white,rounded corners=8pt,minimum width=3.15in,minimum height=1.3in,draw=#3,line width=2.5pt] (b) {};
+    \node[font=\bfseries\fontsize{40}{40}\selectfont,text=#3] at ([yshift=0.2in]b.center) {#1};
+    \node[font=\fontsize{14}{17}\selectfont,text=ink,align=center] at ([yshift=-0.4in]b.center) {#2};
   \end{tikzpicture}}
-\tile{7.3$\times$}{n-queens\\on 8 cores}{blue}\hspace{0.25in}%
-\tile{6.3$\times$}{unbalanced\\tree search}{blue}\hspace{0.25in}%
-\tile{55$\times$}{faster than a central\\queue on tiny tasks}{orange}
-\par\vspace{0.5in}
-{\fontsize{19}{24}\selectfont\color{muted}
-C++ library \,·\, spawn / wait \,·\, Chase--Lev deque per thread\\[2pt]
-GHC i7-9700, 8 cores \,·\, fib, quicksort, n-queens, UTS\par}
-\vfill
-\raggedleft\qrcode[height=1.0in]{https://rogeryang85.github.io/work-stealing-runtime/}\par
-}
+{\centering
+\tile{7.3$\times$}{n-queens at 8 threads}{blue}\hfill
+\tile{6.3$\times$}{unbalanced tree search}{blue}\hfill
+\tile{55$\times$}{faster than a central queue\\on one-call-per-task fib}{orange}\par}
 \newpage
 
-% ---------------------------------------------------------------- 2
-\head{1}{How it works}
-\vspace{0.2in}
-\begin{minipage}[c]{0.34\linewidth}
-\lstset{basicstyle=\ttfamily\fontsize{17}{22}\selectfont,columns=fullflexible,
+% ======================================================= 1 design
+\head{1}{Approach}{Design and implementation}
+\begin{minipage}[t]{0.36\linewidth}\vspace{0pt}
+\lstset{basicstyle=\ttfamily\fontsize{14}{17}\selectfont,columns=fullflexible,
         keywordstyle=\color{blue}\bfseries,morekeywords={spawn,wait}}
 \begin{lstlisting}
 long fib(int n) {
@@ -82,83 +121,137 @@ long fib(int n) {
   return a + b;
 }
 \end{lstlisting}
+\vspace{0.1in}
+{\body
+\begin{itemize}
+  \item library only, no compiler support
+  \item thieves steal the \emph{child}
+  \item blocked in \texttt{wait()}: run other tasks
+  \item Chase--Lev deque, C11 orderings from L\^e et al.; stress-tested on ARM + x86
+\end{itemize}}
 \end{minipage}\hfill
-\begin{minipage}[c]{0.63\linewidth}\centering
+\begin{minipage}[t]{0.61\linewidth}\vspace{0pt}\centering
 \begin{tikzpicture}[
-    task/.style={draw=white,line width=2pt,fill=blue,text=white,minimum width=1.7in,font=\bfseries\fontsize{19}{19}\selectfont},
-    lbl/.style={font=\fontsize{18}{22}\selectfont,text=ink,align=center},
-    arr/.style={-{Latex[length=5mm,width=4mm]},line width=3.5pt}]
-  \node[task,minimum height=0.95in] (a1) at (0,0) {fib(34)};
-  \node[task,minimum height=0.75in,below=0pt of a1] (a2) {fib(33)};
-  \node[task,minimum height=0.58in,below=0pt of a2] (a3) {fib(32)};
-  \node[task,minimum height=0.45in,below=0pt of a3] (a4) {fib(31)};
-  \node[lbl,below=0.15in of a4] {\bfseries my deque};
-  \node[draw=muted,dashed,line width=2pt,minimum width=1.7in,minimum height=2.73in,anchor=north west]
-    (b) at ([xshift=1.5in]a1.north east) {};
-  \node[lbl,below=0.15in of b] {\bfseries idle thread};
-  % owner works at the bottom
-  \draw[arr,aqua,{Latex[length=5mm,width=4mm]}-{Latex[length=5mm,width=4mm]}] ([xshift=-0.3in,yshift=-0.05in]a4.south west) -- ([xshift=-0.3in,yshift=0.1in]a3.north west);
-  \node[lbl,text=aqua,anchor=east] at ([xshift=-0.45in]a4.north west) {\bfseries push/pop\\no locks};
-  % thief takes the top
+    task/.style={draw=white,line width=2pt,fill=blue,text=white,minimum width=1.35in,font=\bfseries\fontsize{16}{16}\selectfont},
+    lbl/.style={font=\fontsize{15}{18}\selectfont,text=ink,align=center},
+    arr/.style={-{Latex[length=4mm,width=3.5mm]},line width=3pt}]
+  \node[task,minimum height=0.72in] (a1) at (0,0) {fib(34)};
+  \node[task,minimum height=0.58in,below=0pt of a1] (a2) {fib(33)};
+  \node[task,minimum height=0.45in,below=0pt of a2] (a3) {fib(32)};
+  \node[task,minimum height=0.36in,below=0pt of a3] (a4) {fib(31)};
+  \node[lbl,below=0.08in of a4] {\bfseries worker's deque};
+  \node[draw=muted,dashed,line width=2pt,minimum width=1.35in,minimum height=2.11in,anchor=north west]
+    (b) at ([xshift=1.25in]a1.north east) {};
+  \node[lbl,below=0.08in of b] {\bfseries idle worker};
+  \draw[arr,aqua,{Latex[length=4mm,width=3.5mm]}-{Latex[length=4mm,width=3.5mm]}] ([xshift=-0.25in,yshift=-0.05in]a4.south west) -- ([xshift=-0.25in,yshift=0.1in]a3.north west);
+  \node[lbl,text=aqua,anchor=east] at ([xshift=-0.35in]a4.north west) {\bfseries push/pop\\no lock};
   \draw[arr,orange] (a1.east) to[bend left=20] (b.north west |- a1.east);
-  \node[lbl,text=orange,above=0.25in of a1.north east,anchor=south west,xshift=0.1in] {\bfseries steal oldest = biggest};
+  \node[lbl,text=orange,above=0.15in of a1.north east,anchor=south west] {\bfseries steal oldest = biggest};
 \end{tikzpicture}
+\vspace{0.18in}
+
+{\fontsize{14}{18}\selectfont
+\renewcommand{\arraystretch}{1.25}
+\begin{tabular}{@{}>{\bfseries\color{blue}}l l@{}}
+\toprule
+\color{ink}design choice & \textbf{options compared} \\
+\midrule
+scheduler & per-thread deques \,vs.\, one locked queue \\
+task allocation & \texttt{new}/\texttt{delete} \,vs.\, per-thread pool \\
+victim choice & random \,vs.\, round-robin \,vs.\, last victim \\
+idle threads & spin \,vs.\, spin+yield \,vs.\, spin+sleep \\
+\bottomrule
+\end{tabular}\par}
 \end{minipage}
-\vfill
-{\centering
-\begin{tikzpicture}[
-    th/.style={circle,fill=blue,text=white,minimum size=0.55in,font=\bfseries\fontsize{16}{16}\selectfont},
-    lbl/.style={font=\fontsize{18}{22}\selectfont,text=ink,align=center},
-    arr/.style={{Latex[length=4mm]}-{Latex[length=4mm]},line width=2.5pt,muted}]
-  \node[lbl,anchor=east] at (-0.4in,0) {\bfseries baseline:\\\bfseries central queue};
-  \node[draw=orange,fill=orange!12,line width=2.5pt,rounded corners=6pt,minimum width=2.6in,minimum height=0.6in,
-        font=\bfseries\fontsize{17}{17}\selectfont,text=orange] (q) at (3.2in,0) {one queue + one lock};
-  \foreach \i/\x in {0/0.3,1/1.5,2/4.9,3/6.1} {
-    \node[th] (t\i) at (\x in,-1.15in) {\i};
-    \draw[arr] (t\i.north) -- (q.south);
-  }
-  \node[lbl,text=muted] at (3.2in,-1.15in) {every spawn + pop};
-\end{tikzpicture}\par}
-\vspace{0.15in}
-\take{stuck at \texttt{wait()}? \; run other tasks instead of blocking}
-\vspace{0.2in}
+\note{Instrumentation: per-thread steal counts and idle time; the clock is read only when a worker switches between having and not having work.}
 \newpage
 
-% ---------------------------------------------------------------- 3
-\head{2}{Does it scale?}
-\fig[5.9in]{figs/scaling.png}
-\take{tiny tasks (fib, UTS): \textbf{only work stealing scales}}
+% ======================================================= 2 scaling
+\head{2}{Results}{Scaling with threads}
+\panel[6.1in]{figs/scaling.png}{%
+\findings{
+  \item \textbf{Tiny tasks (fib, UTS): only work stealing scales.} UTS: 6.3$\times$ vs.\ 1.3$\times$ libgomp, 0.4$\times$ central queue.
+  \item On fib the baselines get \emph{slower} with a 2nd thread: every spawn and pop hits one shared queue.
+  \item \textbf{Coarse tasks: all similar.} n-queens 6.9--7.3$\times$ for all three.
+  \item Quicksort caps at $\sim$4.4$\times$: serial first partition (page 7).
+}
+\note{Speedup vs.\ serial; fib vs.\ 1-thread runtime. Median of 5 runs (11 for work-stealing fib).}}
 \newpage
 
-% ---------------------------------------------------------------- 4
-\head{3}{Bigger inputs}
-\fig[5.9in]{figs/sizes.png}
-\take{work stealing is flat across sizes \,·\, others need big tasks to catch up}
+% ======================================================= 3 sizes
+\head{3}{Results}{Larger inputs}
+\panel[6.1in]{figs/sizes.png}{%
+\findings{
+  \item \textbf{Work stealing is flat across sizes:} UTS $\sim$6.2$\times$ from 1.7M to 29M nodes; quicksort $\sim$5$\times$ up to 200M ints.
+  \item Baselines catch up only when \emph{tasks} get bigger (n-queens $n\ge15$), not when there are just more of them (UTS).
+  \item At n-queens $n=12$, both baselines are slower than serial.
+}
+\note{8 threads. n-queens cutoff is a fixed depth, so a bigger board means heavier tasks.}}
 \newpage
 
-% ---------------------------------------------------------------- 5
-\head{4}{How small can a task be?}
-\fig[5.4in]{figs/granularity.png}
-\take{central queue needs $\sim$10\,$\mu$s tasks \,·\, work stealing: $<$1\,$\mu$s}
+% ======================================================= 4 granularity
+\head{4}{Results}{How small can a task be?}
+\panel[6.1in]{figs/granularity.png}{%
+\findings{
+  \item One task per fib call (cutoff 1): work stealing \textbf{0.10\,s}; central queue and libgomp \textbf{5.6--6.0\,s} ($\sim$55$\times$).
+  \item Work stealing scales at $\sim$0.2\,$\mu$s tasks; the central queue needs $\sim$10\,$\mu$s.
+  \item \textbf{A shared queue needs $\sim$50$\times$ bigger tasks.}
+  \item UTS: the central queue takes $\sim$3\,s at every task size while the work grows 120$\times$, pointing to the lock.
+}
+\note{Top: calls with $n \le$ cutoff run serially. Bottom: same tree, more hash rounds per node.}}
 \newpage
 
-% ---------------------------------------------------------------- 6
-\head{5}{Where does each task's time go?}
-\fig[5.3in]{figs/overhead.png}
-\take{the deque is cheap; \textbf{creating the task} is the real cost}
+% ======================================================= 5 overhead
+\head{5}{Results}{Where does each task's time go?}
+\panel[6.1in]{figs/overhead.png}{%
+\findings{
+  \item \textbf{The deque is cheap: 7\,ns per task.}
+  \item \textbf{Creating the task costs most: 31\,ns} (\texttt{std::function}, task record, 2 atomic counter updates).
+  \item \texttt{malloc}/\texttt{free}: +12\,ns, removed by the pool.
+  \item The locked queue costs 35\,ns per task even \emph{uncontended} (the deque: 7\,ns).
+}
+\note{fib(35), 1 thread, 14.9M tasks. Add one component at a time; difference over serial divided by the task count.}}
 \newpage
 
-% ---------------------------------------------------------------- 7
-\head{6}{Knobs that barely matter}
-\fig[2.75in]{figs/knobs.png}
-\vspace{0.08in}
-\fig[2.75in]{figs/idle_poster.png}
-\take{spinning only hurts with more threads than cores \,·\, sleep saves CPU}
+% ======================================================= 6 knobs
+\head{6}{Results}{Allocation, victim choice and idle policy}
+\begin{minipage}[t]{0.63\linewidth}\vspace{0pt}\centering
+\includegraphics[width=\linewidth,height=2.9in,keepaspectratio]{figs/knobs.png}\par\vspace{0.08in}
+\includegraphics[width=\linewidth,height=2.9in,keepaspectratio]{figs/idle_poster.png}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.35\linewidth}\vspace{0pt}
+\findings{
+  \item \textbf{Pool:} 1.3$\times$ on fib at 1--2 threads, 1.1$\times$ on UTS, none on coarse tasks.
+  \item \textbf{Victim choice: within 1\%} except fib ($\pm$7--9\%). Steals are rare: 55k steals for 7.6M UTS tasks.
+  \item \textbf{Idle:} no difference up to 8 threads. Past 8, spinning steals cores from busy threads: UTS 6.2$\times$$\to$4.5$\times$.
+  \item Sleep uses 23\% less CPU on quicksort at the same speed.
+}
+\end{minipage}
 \newpage
 
-% ---------------------------------------------------------------- 8
-\head{7}{What are the threads doing?}
-\fig[5.5in]{figs/timeline.png}
-\take{quicksort waits on its serial first split \,·\, UTS stays 99.9\% busy}
+% ======================================================= 7 timelines + conclusion
+\head{7}{Results \& Conclusions}{What are the threads doing?}
+\begin{minipage}[t]{0.63\linewidth}\vspace{0pt}\centering
+\includegraphics[width=\linewidth,height=6.1in,keepaspectratio]{figs/timeline.png}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.35\linewidth}\vspace{0pt}
+\begin{tikzpicture}
+  \node[fill=band,rounded corners=8pt,inner sep=0.16in,text width=3.1in,align=left] {%
+    {\fontsize{16}{16}\selectfont\bfseries\color{blue}CONCLUSIONS}\par\vspace{2pt}
+    \fontsize{14}{17}\selectfont\color{ink}
+    \begin{itemize}[itemsep=5pt]
+      \item Per-thread deques make sub-microsecond tasks scale.
+      \item Remaining overhead is \emph{creating} tasks, not scheduling.
+      \item On 8 cores, victim choice and pooling are minor.
+      \item Limits left are in the programs: quicksort is idle 25\% waiting on serial partitions.
+    \end{itemize}};
+\end{tikzpicture}\par\vspace{0.12in}
+{\fontsize{14}{14}\selectfont\bfseries\color{blue}LIMITATIONS \& NEXT}\par\vspace{2pt}
+{\fontsize{12.5}{15}\selectfont\color{ink}
+Not compared to OpenCilk/TBB/libomp, which are faster per task. With a central queue, help-while-waiting can nest very deeply (fib overflowed a 64\,MB stack). Next: fixed-size task records, lazy binary splitting, NUMA machine.\par}
+\vspace{0.1in}
+{\fontsize{10}{12}\selectfont\color{muted}
+[1] Frigo et al., Cilk-5, PLDI'98 \;[2] Chase \& Lev, SPAA'05 \;[3] L\^e et al., PPoPP'13 \;[4] Olivier et al., UTS, LCPC'06\par}
+\end{minipage}
 
 \end{document}
